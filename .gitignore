@@ -1,0 +1,15 @@
+/build
+/obj
+
+/compile_flags.txt
+/.clang-format
+
+/archive
+
+# Generated symbol tables
+*.sym
+
+# Generated derivations and ASTs
+*.leftmost
+*.rightmost
+*.ast

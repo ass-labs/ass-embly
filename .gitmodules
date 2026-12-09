@@ -1,0 +1,3 @@
+[submodule "deps/ass-core"]
+	path = deps/ass-core
+	url = https://github.com/ass-labs/ass-core.git
