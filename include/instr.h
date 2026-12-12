@@ -21,6 +21,23 @@ typedef enum : uint8_t
 
 typedef enum : uint8_t
 {
+    JMP_UC,  // unconditional
+    JMP_EQ,  // ==
+    JMP_NEQ, // !=
+
+    JMP_LT,  // <  ; signed
+    JMP_LTE, // <= ; signed
+    JMP_GT,  // >
+    JMP_GTE, // >=
+
+    JMP_B,  // <  ; unsigned
+    JMP_BE, // <= ; unsigned
+    JMP_A,  // >  ; unsigned
+    JMP_AE, // >= ; unsigned
+} op_jmp_t;
+
+typedef enum : uint8_t
+{
     OP_NOP, // nop
 
     OP_MOVB, // mov [reg], [imm] ; byte
@@ -38,172 +55,144 @@ typedef enum : uint8_t
     OP_STORED, // store [addr], [reg] ; dword
     OP_STOREQ, // store [addr], [reg] ; qword
 
+    OP_ALU_RR,  // [alu] [reg], [reg]
     OP_ALUB_RI, // [alu] [reg], [imm] ; byte
     OP_ALU_RI,  // [alu] [reg], [imm] ; word
     OP_ALUD_RI, // [alu] [reg], [imm] ; dword
     OP_ALUQ_RI, // [alu] [reg], [imm] ; qword
-    OP_ALU_RR,  // [alu] [reg], [reg]
 
+    OP_CMPB_RR, // cmp [reg], [reg] ; byte
+    OP_CMP_RR,  // cmp [reg], [reg] ; word
+    OP_CMPD_RR, // cmp [reg], [reg] ; dword
+    OP_CMPQ_RR, // cmp [reg], [reg] ; qword
     OP_CMPB_RI, // cmp [reg], [imm] ; byte
     OP_CMP_RI,  // cmp [reg], [imm] ; word
     OP_CMPD_RI, // cmp [reg], [imm] ; dword
     OP_CMPQ_RI, // cmp [reg], [imm] ; qword
-    OP_CMP_RR,  // cmp [reg], [reg]
+
+    OP_JMP, // [jmp] [addr]
 } op_code_t;
 
-#define NOP(bytes) (*vec_expand(byte_t)(&(bytes)) = OP_NOP)
-#define MOVB(bytes, reg, byte)                                                 \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_MOVB;                               \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_8b(&(bytes), (bytes).len, n);                                    \
-    }
+static inline void nop(vec(byte_t) * bytes)
+{
+    write_8b(bytes, bytes->len, OP_NOP);
+}
 
-#define MOV(bytes, reg, word)                                                  \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_MOV;                                \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_16b(&(bytes), (bytes).len, word);                                \
-    }
+static inline void mov(vec(byte_t) * bytes, bit_width_t bw, byte_t reg,
+                       qword_t n)
+{
+    write_8b(bytes, bytes->len, OP_MOVB + (bw - BW_8));
+    write_8b(bytes, bytes->len, reg);
 
-#define MOVD(bytes, reg, dword)                                                \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_MOVD;                               \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_32b(&(bytes), (bytes).len, dword);                               \
-    }
+    switch (bw)
+    {
+        case BW_8:
+            write_8b(bytes, bytes->len, n);
+            break;
 
-#define MOVQ(bytes, reg, qword)                                                \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_MOVQ;                               \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_64b(&(bytes), (bytes).len, qword);                               \
-    }
+        case BW_16:
+            write_16b(bytes, bytes->len, n);
+            break;
 
-#define LOADB(bytes, reg, addr)                                                \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_LOADB;                              \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_32b(&(bytes), (bytes).len, addr);                                \
-    }
+        case BW_32:
+            write_32b(bytes, bytes->len, n);
+            break;
 
-#define LOAD(bytes, reg, addr)                                                 \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_LOAD;                               \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_32b(&(bytes), (bytes).len, addr);                                \
+        case BW_64:
+            write_64b(bytes, bytes->len, n);
+            break;
     }
-#define LOADD(bytes, reg, addr)                                                \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_LOADD;                              \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_32b(&(bytes), (bytes).len, addr);                                \
-    }
+}
 
-#define LOADQ(bytes, reg, addr)                                                \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_LOADQ;                              \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_32b(&(bytes), (bytes).len, addr);                                \
-    }
+static inline void load(vec(byte_t) * bytes, bit_width_t bw, byte_t reg,
+                        addr_t addr)
+{
+    write_8b(bytes, bytes->len, OP_LOADB + (bw - BW_8));
+    write_8b(bytes, bytes->len, reg);
+    write_32b(bytes, bytes->len, addr);
+}
 
-#define STOREB(bytes, addr, reg)                                               \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_STOREB;                             \
-        write_32b(&(bytes), (bytes).len, addr);                                \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-    }
+static inline void store(vec(byte_t) * bytes, bit_width_t bw, addr_t addr,
+                         byte_t reg)
+{
+    write_8b(bytes, bytes->len, OP_LOADB + (bw - BW_8));
+    write_32b(bytes, bytes->len, addr);
+    write_8b(bytes, bytes->len, reg);
+}
 
-#define STORE(bytes, addr, reg)                                                \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_STORE;                              \
-        write_32b(&(bytes), (bytes).len, addr);                                \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-    }
-#define STORED(bytes, addr, reg)                                               \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_STORED;                             \
-        write_32b(&(bytes), (bytes).len, addr);                                \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-    }
+static inline void alu_rr(vec(byte_t) * bytes, byte_t target, byte_t operand)
+{
+    write_8b(bytes, bytes->len, OP_ALU_RR);
+    write_8b(bytes, bytes->len, target);
+    write_8b(bytes, bytes->len, operand);
+}
 
-#define STOREQ(bytes, addr, reg)                                               \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_STOREQ;                             \
-        write_32b(&(bytes), (bytes).len, addr);                                \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-    }
+static inline void alu_ri(vec(byte_t) * bytes, bit_width_t bw, op_alu_t alu,
+                          byte_t reg, qword_t n)
+{
+    write_8b(bytes, bytes->len, OP_ALUB_RI + (bw - BW_8));
+    write_8b(bytes, bytes->len, alu);
+    write_8b(bytes, bytes->len, reg);
 
-#define ALUB_RI(bytes, alu, reg, byte)                                         \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_ALUB_RI;                            \
-        write_8b(&(bytes), (bytes).len, alu);                                  \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_8b(&(bytes), (bytes).len, byte);                                 \
-    }
+    switch (bw)
+    {
+        case BW_8:
+            write_8b(bytes, bytes->len, n);
+            break;
 
-#define ALU_RI(bytes, alu, reg, word)                                          \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_ALU_RI;                             \
-        write_8b(&(bytes), (bytes).len, alu);                                  \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_16b(&(bytes), (bytes).len, word);                                \
-    }
-#define ALUD_RI(bytes, alu, reg, dword)                                        \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_ALUD_RI;                            \
-        write_8b(&(bytes), (bytes).len, alu);                                  \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_32b(&(bytes), (bytes).len, dword);                               \
-    }
-#define ALUQ_RI(bytes, alu, reg, qword)                                        \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_ALUQ_RI;                            \
-        write_8b(&(bytes), (bytes).len, alu);                                  \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_64b(&(bytes), (bytes).len, qword);                               \
-    }
-#define ALU_RR(bytes, alu, target, operand)                                    \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_ALU_RR;                             \
-        write_8b(&(bytes), (bytes).len, alu);                                  \
-        write_8b(&(bytes), (bytes).len, target);                               \
-        write_8b(&(bytes), (bytes).len, operand);                              \
-    }
+        case BW_16:
+            write_16b(bytes, bytes->len, n);
+            break;
 
-#define CMPB_RI(bytes, reg, byte)                                              \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_CMPB_RI;                            \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_8b(&(bytes), (bytes).len, byte);                                 \
-    }
+        case BW_32:
+            write_32b(bytes, bytes->len, n);
+            break;
 
-#define CMP_RI(bytes, reg, word)                                               \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_CMP_RI;                             \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_16b(&(bytes), (bytes).len, word);                                \
+        case BW_64:
+            write_64b(bytes, bytes->len, n);
+            break;
     }
+}
 
-#define CMPD_RI(bytes, reg, dword)                                             \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_CMPD_RI;                            \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_32b(&(bytes), (bytes).len, dword);                               \
-    }
+static inline void cmp_rr(vec(byte_t) * bytes, bit_width_t bw, byte_t base,
+                          byte_t target)
+{
+    write_8b(bytes, bytes->len, OP_CMPB_RR + (bw - BW_8));
+    write_8b(bytes, bytes->len, base);
+    write_8b(bytes, bytes->len, target);
+}
 
-#define CMPQ_RI(bytes, reg, qword)                                             \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_CMPQ_RI;                            \
-        write_8b(&(bytes), (bytes).len, reg);                                  \
-        write_64b(&(bytes), (bytes).len, qword);                               \
-    }
+static inline void cmp_ri(vec(byte_t) * bytes, bit_width_t bw, byte_t reg,
+                          qword_t n)
+{
+    write_8b(bytes, bytes->len, OP_CMPB_RI + (bw - BW_8));
+    write_8b(bytes, bytes->len, reg);
 
-#define CMP_RR(bytes, base, target)                                            \
-    {                                                                          \
-        *vec_expand(byte_t)(&(bytes)) = OP_CMP_RR;                             \
-        write_8b(&(bytes), (bytes).len, base);                                 \
-        write_8b(&(bytes), (bytes).len, target);                               \
+    switch (bw)
+    {
+        case BW_8:
+            write_8b(bytes, bytes->len, n);
+            break;
+
+        case BW_16:
+            write_16b(bytes, bytes->len, n);
+            break;
+
+        case BW_32:
+            write_32b(bytes, bytes->len, n);
+            break;
+
+        case BW_64:
+            write_64b(bytes, bytes->len, n);
+            break;
     }
+}
+
+static inline void jmp(vec(byte_t) * bytes, op_jmp_t jmp, addr_t addr)
+{
+    write_8b(bytes, bytes->len, OP_JMP);
+    write_8b(bytes, bytes->len, jmp);
+    write_32b(bytes, bytes->len, addr);
+}
 
 #endif

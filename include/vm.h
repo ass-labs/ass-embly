@@ -4,11 +4,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "collection/hash_map.h"
 #include "collection/vec.h"
+#include "string/slice.h"
+#include "utils/general.h"
 
 typedef uint8_t byte_t;
 typedef uint16_t word_t;
 typedef uint32_t dword_t;
+typedef uint32_t addr_t;
 typedef uint64_t qword_t;
 
 declare_vec(byte_t);
@@ -61,9 +65,12 @@ typedef enum : uint8_t
     __REG_COUNT,
 } reg_t;
 
+declare_hm(string_slice_t, addr_t);
+
 typedef struct
 {
     qword_t regs[(__REG_COUNT - 8) + ((__REG_COUNT / 4) - 2)];
+    hash_map(string_slice_t, addr_t) labels;
     vec(byte_t) mem;
     vec(byte_t) instr;
     byte_t g_flags, // [vme] | xxxxxxx
@@ -78,8 +85,11 @@ void vm_new(vm_t *vm);
 void vm_free(vm_t *vm);
 
 void vm_init_flags(vm_t *vm);
-__attribute__((format(printf, 2, 3))) void vm_init_fault(vm_t *vm,
-                                                         char const *msg, ...);
+PRINTF_FMT(2, 3) void vm_init_fault(vm_t *vm, char const *msg, ...);
+
+void vm_label_at(vm_t *vm, string_slice_t name, addr_t addr);
+void vm_label(vm_t *vm, string_slice_t name);
+addr_t vm_label_addr(vm_t *vm, string_slice_t name);
 
 void vm_execute(vm_t *vm);
 

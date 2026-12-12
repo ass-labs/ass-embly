@@ -8,12 +8,17 @@ int main()
     drop(vm_free) vm_t vm;
     vm_new(&vm);
 
-    MOV(vm.instr, R1, 122);
-    MOV(vm.instr, R2, 123);
-    CMP_RR(vm.instr, R1, R2);
+    vm_label_at(&vm, as_slice("__start"), 0);
+    vm_label_at(&vm, as_slice("loop"), 3);
+    vm_label_at(&vm, as_slice("end"), UINT32_MAX);
 
-    MOVQ(vm.instr, R4, UINT32_MAX);
-    ALU_RI(vm.instr, ALU_ADD, R4, 1);
+    mov(&vm.instr, BW_8, R1, 0);
+
+    cmp_ri(&vm.instr, BW_8, R1, 3);
+    jmp(&vm.instr, JMP_AE, vm_label_addr(&vm, as_slice("end")));
+
+    alu_ri(&vm.instr, BW_8, ALU_ADD, R1, 1);
+    jmp(&vm.instr, JMP_UC, vm_label_addr(&vm, as_slice("loop")));
 
     vec_for_each(byte_t, b, vm.instr, {
         print("%02x ", *b);
@@ -22,8 +27,8 @@ int main()
     });
 
     println("");
-    vm_execute(&vm);
     vm_instr_dump(&vm, stdout);
+    vm_execute(&vm);
 
     return 0;
 }

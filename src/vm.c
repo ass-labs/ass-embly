@@ -1,13 +1,16 @@
 #include <math.h>
 #include <stdarg.h>
 
+#include "collection/hash_map.h"
 #include "collection/vec.h"
 #include "instr.h"
+#include "utils/drop.h"
 #include "utils/log.h"
 #include "utils/numeric.h"
 #include "vm.h"
 
 define_vec(byte_t);
+define_hm(string_slice_t, addr_t);
 
 void write(vec(byte_t) * bytes, bit_width_t bw, size_t offset, qword_t n)
 {
@@ -112,6 +115,8 @@ size_t pc_advance(size_t *pctr, size_t n)
 
 void vm_new(vm_t *vm)
 {
+    hm_new(string_slice_t, addr_t)(&vm->labels, hasher(string_slice_t),
+                                   eq(string_slice_t), NULL, NULL);
     vec_new(byte_t)(&vm->mem, NULL, 32);
     vm->mem.len = MEMORY_CAPACITY;
 
@@ -122,6 +127,7 @@ void vm_new(vm_t *vm)
 
 void vm_free(vm_t *vm)
 {
+    hm_free(string_slice_t, addr_t)(&vm->labels);
     vec_free(byte_t)(&vm->mem);
     vec_free(byte_t)(&vm->instr);
 }
@@ -143,6 +149,27 @@ void vm_init_fault(vm_t *vm, char const *msg, ...)
 
     println("fault at pc=%zu", pc);
     BCLEAR(vm->g_flags, 7);
+}
+
+void vm_label_at(vm_t *vm, string_slice_t name, addr_t addr)
+{
+    hm_insert(string_slice_t, addr_t)(&vm->labels, name, addr);
+}
+
+void vm_label(vm_t *vm, string_slice_t name)
+{
+    addr_t addr = vm->instr.len;
+    // nop(&vm->instr);
+    vm_label_at(vm, name, addr);
+}
+
+addr_t vm_label_addr(vm_t *vm, string_slice_t name)
+{
+    addr_t const *addr = hm_get(string_slice_t, addr_t)(&vm->labels, &name);
+    if (addr == NULL)
+        vm_init_fault(vm, "unrecognized label: " slice_fmt, use(name));
+
+    return *addr;
 }
 
 static qword_t vm_alu(vm_t *vm, op_alu_t alu, qword_t a, qword_t b)
@@ -183,12 +210,62 @@ static qword_t vm_alu(vm_t *vm, op_alu_t alu, qword_t a, qword_t b)
     return UINT64_MAX;
 }
 
-static void vm_cmp(vm_t *vm, qword_t a, qword_t b)
+static bool vm_jmp(vm_t *vm, op_jmp_t jmp)
 {
-    a == b ? (BSET(vm->cmp_flags, 0)) : (BCLEAR(vm->cmp_flags, 0));
-    (int64_t)a < (int64_t)b ? (BSET(vm->cmp_flags, 1))
-                            : (BCLEAR(vm->cmp_flags, 1));
-    a < b ? (BSET(vm->cmp_flags, 2)) : (BCLEAR(vm->cmp_flags, 2));
+    switch (jmp)
+    {
+        case JMP_UC:
+            return true;
+
+        case JMP_EQ:
+        case JMP_NEQ:
+            return jmp == JMP_EQ ? fz : !fz;
+
+        case JMP_LT:
+            return fl;
+        case JMP_LTE:
+            return fl || fz;
+        case JMP_GT:
+            return !fl && !fz;
+        case JMP_GTE:
+            return !fl;
+
+        case JMP_B:
+            return fb;
+        case JMP_BE:
+            return fb || fz;
+        case JMP_A:
+            return !fb && !fz;
+        case JMP_AE:
+            return !fb;
+    }
+
+    return false;
+}
+
+static inline qword_t mask_bits(qword_t v, unsigned bits)
+{
+    return bits == 64 ? v : v & ((1ULL << bits) - 1);
+}
+
+static inline int64_t shift_bits(uint64_t v, unsigned bits)
+{
+    unsigned shift = 64 - bits;
+    return (int64_t)(v << shift) >> shift;
+}
+
+static void vm_cmp(vm_t *vm, bit_width_t bw, qword_t a, qword_t b)
+{
+    unsigned bits = pow(2, bw - BW_8) * 8;
+    a = mask_bits(a, bits);
+    b = mask_bits(b, bits);
+
+    int eq = a == b;
+    int lt_s = shift_bits(a, bits) < shift_bits(b, bits);
+    int lt_u = a < b;
+
+    vm->cmp_flags =
+        (vm->cmp_flags & ~7u) | (eq << 0) | (lt_s << 1) | (lt_u << 2);
 }
 
 bool vm_exec_instr(vm_t *vm)
@@ -228,7 +305,7 @@ bool vm_exec_instr(vm_t *vm)
             bit_width_t bw = (bit_width_t)(op - OP_LOADB);
 
             byte_t reg = read_8b(&vm->instr, pc++);
-            dword_t addr = read_32b(&vm->instr, pc_advance(&pc, 4));
+            addr_t addr = read_32b(&vm->instr, pc_advance(&pc, 4));
 
             r(reg) = read(&vm->mem, bw, addr);
 
@@ -243,12 +320,12 @@ bool vm_exec_instr(vm_t *vm)
         {
             bit_width_t bw = (bit_width_t)(op - OP_STOREB);
 
-            dword_t addr = read_32b(&vm->instr, pc_advance(&pc, 4));
+            addr_t addr = read_32b(&vm->instr, pc_advance(&pc, 4));
             byte_t reg = read_8b(&vm->instr, pc++);
 
             write(&vm->mem, bw, addr, r(reg));
 
-            println("[store] @mem(%#016llx) = %zu", addr,
+            println("[store] @mem(0x%016llx) = %zu", addr,
                     read(&vm->mem, bw, addr));
             break;
         }
@@ -292,24 +369,41 @@ bool vm_exec_instr(vm_t *vm)
         case OP_CMP_RI:
         case OP_CMPD_RI:
         case OP_CMPQ_RI:
+        case OP_CMPB_RR:
         case OP_CMP_RR:
+        case OP_CMPD_RR:
+        case OP_CMPQ_RR:
         {
+            bit_width_t bw =
+                min(abs((signed)op - OP_CMPB_RI), abs((signed)op - OP_CMPB_RR));
             byte_t base = read_8b(&vm->instr, pc++);
 
-            if (op == OP_CMP_RR)
+            if (op >= OP_CMPB_RR && op <= OP_CMPQ_RR)
             {
                 byte_t target = read_8b(&vm->instr, pc++);
-                vm_cmp(vm, r(base), r(target));
+                vm_cmp(vm, bw, r(base), r(target));
             }
             else
             {
                 bit_width_t bw = (bit_width_t)(op - OP_CMPB_RI);
                 qword_t imm = read(&vm->instr, bw, pc_advance(&pc, pow(2, bw)));
 
-                vm_cmp(vm, r(base), imm);
+                vm_cmp(vm, bw, r(base), imm);
             }
 
             println("[cmp] fz=%u; fl=%u; fb=%u", fz, fl, fb);
+            break;
+        }
+
+        case OP_JMP:
+        {
+            byte_t jmp = read_8b(&vm->instr, pc++);
+            addr_t addr = read_32b(&vm->instr, pc_advance(&pc, 4));
+
+            if (vm_jmp(vm, jmp))
+                pc = addr;
+
+            println("[jmp] jmp=%zu %u", jmp, addr);
             break;
         }
 
@@ -342,17 +436,51 @@ char const *alu_as_str(op_alu_t alu)
                             "and", "or",  "xor", "shl", "shr"}[alu];
 }
 
+char const *jmp_as_str(op_jmp_t jmp)
+{
+    return (char const *[]){"jmp", "jeq", "jne", "jlt", "jle", "jgt",
+                            "jge", "jmb", "jbe", "jma", "jae"}[jmp];
+}
+
+typedef hm_entry(string_slice_t, addr_t) * label_entry_t;
+declare_vec(label_entry_t);
+define_vec(label_entry_t);
+
+static int label_sort_cmp(const void *a, const void *b)
+{
+    label_entry_t x = *(label_entry_t const *)a, y = *(label_entry_t const *)b;
+    return x->val < y->val ? -1 : 1;
+}
+
 void vm_instr_dump(vm_t *vm, FILE *file)
 {
-#define ADDR "%#08x    "
-    fprintln(file, "_start:");
-    for (size_t ip = 0; ip < vm->instr.len;)
+#define L_ADDR "0x%08x  "
+#define ADDR "0x%08x      "
+    drop(vec_free(label_entry_t)) vec(label_entry_t) label_refs;
+    vec_new(label_entry_t)(&label_refs, NULL, 4);
+
+    hm_iter(string_slice_t, addr_t, entry, vm->labels,
+            { *vec_expand(label_entry_t)(&label_refs) = entry; });
+
+    qsort(label_refs.data, label_refs.len, sizeof(*label_refs.data),
+          label_sort_cmp);
+
+    for (size_t ip = 0, l_ptr = 0; ip < vm->instr.len;)
     {
+        addr_t addr = ip;
         op_code_t op = *(op_code_t const *)vec_get(byte_t)(&vm->instr, ip++);
+
+        if (l_ptr < label_refs.len && label_refs.data[l_ptr]->val == addr)
+        {
+            fprintln(file, L_ADDR slice_fmt ":", addr,
+                     use(label_refs.data[l_ptr]->key));
+            ++l_ptr;
+        }
+
         switch (op)
         {
             case OP_NOP:
-                fprintln(file, ADDR "nop", ip);
+                fprintln(file, ADDR "nop", addr);
                 break;
 
             case OP_MOVB:
@@ -365,13 +493,14 @@ void vm_instr_dump(vm_t *vm, FILE *file)
                 byte_t reg = read_8b(&vm->instr, ip++);
                 qword_t imm = read(&vm->instr, bw, pc_advance(&ip, pow(2, bw)));
 
-                fprint(file, ADDR "mov r(%u), ", ip, reg);
-                fprintln(file,
-                         bw == BW_8    ? "%#02x"
-                         : bw == BW_16 ? "%#04x"
-                         : bw == BW_32 ? "%#08x"
-                                       : "%#016llx",
-                         imm);
+                fprint(file, ADDR "mov r(%u), ", addr, reg);
+                fprint(file,
+                       bw == BW_8    ? "0x%02x"
+                       : bw == BW_16 ? "0x%04x"
+                       : bw == BW_32 ? "0x%08x"
+                                     : "0x%016llx",
+                       imm);
+                fprintln(file, " ; %zu", imm);
                 break;
             }
 
@@ -382,7 +511,7 @@ void vm_instr_dump(vm_t *vm, FILE *file)
             {
                 byte_t reg = read_8b(&vm->instr, ip++);
                 dword_t addr = read_32b(&vm->instr, pc_advance(&ip, 4));
-                fprintln(file, ADDR "load r(%u), [%#08x]", ip, reg, addr);
+                fprintln(file, ADDR "load r(%u), [0x%08x]", addr, reg, addr);
                 break;
             }
 
@@ -393,7 +522,7 @@ void vm_instr_dump(vm_t *vm, FILE *file)
             {
                 dword_t addr = read_32b(&vm->instr, pc_advance(&ip, 4));
                 byte_t reg = read_8b(&vm->instr, ip++);
-                fprintln(file, ADDR "store [%#08x], r(%u)", ip, addr, reg);
+                fprintln(file, ADDR "store [0x%08x], r(%u)", addr, addr, reg);
                 break;
             }
 
@@ -414,7 +543,7 @@ void vm_instr_dump(vm_t *vm, FILE *file)
                             vm, "invalid operand register provided (r(%u))",
                             operand);
 
-                    fprintln(file, ADDR "alu [%s] r(%u), r(%u)", ip,
+                    fprintln(file, ADDR "%s r(%u), r(%u)", addr,
                              alu_as_str(alu), reg, operand);
                 }
 
@@ -425,14 +554,14 @@ void vm_instr_dump(vm_t *vm, FILE *file)
 
                     ip += pow(2, bw);
 
-                    fprint(file, ADDR "alu [%s] r(%u), ", ip, alu_as_str(alu),
-                           reg);
-                    fprintln(file,
-                             bw == BW_8    ? "%#02x"
-                             : bw == BW_16 ? "%#04x"
-                             : bw == BW_32 ? "%#08x"
-                                           : "%#016llx",
-                             imm);
+                    fprint(file, ADDR "%s r(%u), ", addr, alu_as_str(alu), reg);
+                    fprint(file,
+                           bw == BW_8    ? "0x%02x"
+                           : bw == BW_16 ? "0x%04x"
+                           : bw == BW_32 ? "0x%08x"
+                                         : "0x%016llx",
+                           imm);
+                    fprintln(file, " ; %zu", imm);
                 }
 
                 break;
@@ -442,14 +571,17 @@ void vm_instr_dump(vm_t *vm, FILE *file)
             case OP_CMP_RI:
             case OP_CMPD_RI:
             case OP_CMPQ_RI:
+            case OP_CMPB_RR:
             case OP_CMP_RR:
+            case OP_CMPD_RR:
+            case OP_CMPQ_RR:
             {
                 byte_t base = read_8b(&vm->instr, ip++);
 
-                if (op == OP_CMP_RR)
+                if (op >= OP_CMPB_RR)
                 {
                     byte_t target = read_8b(&vm->instr, ip++);
-                    fprintln(file, ADDR "cmp r(%u), r(%u)", ip, base, target);
+                    fprintln(file, ADDR "cmp r(%u), r(%u)", addr, base, target);
                 }
                 else
                 {
@@ -457,15 +589,24 @@ void vm_instr_dump(vm_t *vm, FILE *file)
                     qword_t imm =
                         read(&vm->instr, bw, pc_advance(&ip, pow(2, bw)));
 
-                    fprint(file, ADDR "cmp r(%u), ", ip, base);
+                    fprint(file, ADDR "cmp r(%u), ", addr, base);
                     fprintln(file,
-                             bw == BW_8    ? "%#02x"
-                             : bw == BW_16 ? "%#04x"
-                             : bw == BW_32 ? "%#08x"
-                                           : "%#016llx",
+                             bw == BW_8    ? "0x%02x"
+                             : bw == BW_16 ? "0x%04x"
+                             : bw == BW_32 ? "0x%08x"
+                                           : "0x%016llx",
                              imm);
                 }
 
+                break;
+            }
+
+            case OP_JMP:
+            {
+                op_jmp_t jmp = read_8b(&vm->instr, ip++);
+                addr_t j_addr = read_32b(&vm->instr, pc_advance(&ip, 4));
+                fprintln(file, ADDR "%s [0x%08x]", addr, jmp_as_str(jmp),
+                         j_addr);
                 break;
             }
 
@@ -473,4 +614,6 @@ void vm_instr_dump(vm_t *vm, FILE *file)
                 panic("unknown operation code provided: %u", op);
         }
     }
+
+#undef ADDR
 }
