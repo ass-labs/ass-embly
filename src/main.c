@@ -3,30 +3,70 @@
 #include "utils/log.h"
 #include "vm.h"
 
+void sample_instr(vm_t *vm)
+{
+    __DEBUG = false;
+    vm_label_at(vm, as_slice("__start"), 0);
+
+    // write something in memory
+    addr_t rand = UINT16_MAX;
+    char const *sample = "hello, world";
+    size_t n = strlen(sample);
+
+    vm_label(vm, as_slice("__write_hello_world"));
+    for (size_t i = 0; i < n; ++i)
+    {
+        // write_8b(&vm->mem, rand + i, sample[i]);
+        mov(&vm->instr, BW_8, R1, sample[i]);
+        store(&vm->instr, BW_8, rand + i, R1);
+    }
+
+    // write_8b(&vm->mem, rand + n, '\0');
+    mov(&vm->instr, BW_8, R1, '\0');
+    store(&vm->instr, BW_8, rand + n, R1);
+
+    vm_label(vm, as_slice("__write_hello_world_end"));
+
+    mov(&vm->instr, BW_32, R1, rand);
+
+    vm_label(vm, as_slice("print_hello_world"));
+    mov(&vm->instr, BW_8, XA, 1);
+    mov(&vm->instr, BW_8, XB, 5);
+    mov_r(&vm->instr, BW_32, XC, R1);
+
+    syscall(&vm->instr, SYS_WRITE);
+
+    vm_label(vm, as_slice("new_line"));
+    mov(&vm->instr, BW_8, XB, 4);
+    mov(&vm->instr, BW_32, XC, '\n');
+
+    syscall(&vm->instr, SYS_WRITE);
+
+    vm_label(vm, as_slice("address"));
+    mov(&vm->instr, BW_8, XB, 1);
+    mov_r(&vm->instr, BW_32, XC, R1);
+
+    syscall(&vm->instr, SYS_WRITE);
+
+    vm_label(vm, as_slice("new_line_1"));
+    mov(&vm->instr, BW_8, XB, 4);
+    mov(&vm->instr, BW_32, XC, '\n');
+
+    syscall(&vm->instr, SYS_WRITE);
+
+    // force exit
+    vm_label(vm, as_slice("force_exit"));
+    mov(&vm->instr, BW_8, XA, 1);
+    syscall(&vm->instr, SYS_EXIT);
+}
+
 int main()
 {
     drop(vm_free) vm_t vm;
     vm_new(&vm);
 
-    vm_label_at(&vm, as_slice("__start"), 0);
-    vm_label_at(&vm, as_slice("loop"), 3);
-    vm_label_at(&vm, as_slice("end"), UINT32_MAX);
+    sample_instr(&vm);
 
-    mov(&vm.instr, BW_8, R1, 0);
-
-    cmp_ri(&vm.instr, BW_8, R1, 3);
-    jmp(&vm.instr, JMP_AE, vm_label_addr(&vm, as_slice("end")));
-
-    alu_ri(&vm.instr, BW_8, ALU_ADD, R1, 1);
-    jmp(&vm.instr, JMP_UC, vm_label_addr(&vm, as_slice("loop")));
-
-    vec_for_each(byte_t, b, vm.instr, {
-        print("%02x ", *b);
-        if ((i + 1) % 8 == 0)
-            println("");
-    });
-
-    println("");
     vm_instr_dump(&vm, stdout);
     vm_execute(&vm);
 

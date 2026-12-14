@@ -46,24 +46,35 @@ qword_t read_64b(vec(byte_t) * bytes, size_t offset);
 typedef enum : uint8_t
 {
     PC, // Program Counter Register
-    R1, // R1..RF - Random General Purpose Registers
+    SP, // Stack Pointer Register
+
+    XA,
+    XB,
+    XC,
+    XD,
+    XE,
+    XF, // XA..XF - Special Argument Registers
+        //    - used by `syscall`s
+        //    - may be used by function implementations
+    R1,
     R2,
     R3,
     R4,
     R5,
     R6,
     R7,
-    R8,
-    R9,
-    RA,
-    RB,
-    RC,
-    RD,
-    RE,
-    RF,
+    R8, // R1..R8 - Random General Purpose Registers
 
     __REG_COUNT,
 } reg_t;
+
+static inline char const *reg_name(reg_t reg)
+{
+    return (char const *[]){
+        "pc", "sp", "xA", "xB", "xC", "xD", "xE", "xF", "r1", "r2", "r3", "r4",
+        "r5", "r6", "r7", "r8", "r9", "rA", "rB", "rC", "rD", "rE", "rF",
+    }[reg];
+}
 
 declare_hm(string_slice_t, addr_t);
 
@@ -77,6 +88,15 @@ typedef struct
         cmp_flags;  // xxxxx | [fb] | [fl] | [fz]
 } vm_t;
 
+#define r(reg) (vm->regs[reg])
+
+#define pc (vm->regs[PC])
+#define sp (vm->regs[SP])
+
+#define vme (byte_t) BTEST(vm->g_flags, 7)
+#define fl (byte_t) BTEST(vm->cmp_flags, 2)
+#define fb (byte_t) BTEST(vm->cmp_flags, 1)
+#define fz (byte_t) BTEST(vm->cmp_flags, 0)
 #define BSET(num, bit) num |= (1 << bit)
 #define BCLEAR(num, bit) num ^= (num & (1 << bit))
 #define BTEST(num, bit) !!(num & (1 << bit))
@@ -94,5 +114,6 @@ addr_t vm_label_addr(vm_t *vm, string_slice_t name);
 void vm_execute(vm_t *vm);
 
 void vm_instr_dump(vm_t *vm, FILE *file);
+void vm_byte_instr_dump(vm_t *vm, FILE *file);
 
 #endif
